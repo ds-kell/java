@@ -6,7 +6,7 @@
 >
 > **Stack chọn sẵn:** React 19 · TypeScript · Vite · React Router · TanStack Query · React Hook Form + Zod · Vitest + Testing Library + MSW · Playwright. Đây là bộ phổ biến, ít "ma thuật", hợp với SPA gọi REST API của Spring Boot.
 >
-> **Tài liệu đi kèm:** `java-advanced-backend-guide.md` (API, security phía server), `docker-container-guide.md` (Chương 6: Dockerfile cho FE), `kubernetes-kubectl-infra-guide.md` (Ingress), `database-postgresql-guide.md` (phân trang keyset).
+> **Tài liệu đi kèm:** `java-advanced-backend-guide.md` (API, security phía server), `docker-container-guide.md` (Chương 6: Dockerfile cho FE), `kubernetes-kubectl-infra-guide.md` (Ingress), `database-postgresql-guide.md` (phân trang keyset), `mobile-flutter-react-native-guide.md` (React Native dùng lại phần lớn chương này).
 
 ---
 
