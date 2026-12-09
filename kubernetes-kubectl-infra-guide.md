@@ -4,7 +4,7 @@
 >
 > **Cách học:** mỗi chương gồm *mental model* → *YAML/lệnh* → *lỗi thường gặp*. Các lab ở [Chương 25](#25-lab) nên làm trên cluster local (kind/minikube/k3d) trước khi lên cloud.
 >
-> **Tài liệu đi kèm:** `java-advanced-backend-guide.md` (backend handbook) và `java-advanced-backend-guide-detailed.md` (internals).
+> **Tài liệu đi kèm:** `java-advanced-backend-guide.md` (backend handbook), `java-advanced-backend-guide-detailed.md` (internals), `docker-container-guide.md` (build image trước khi deploy), `database-postgresql-guide.md` (Postgres, CloudNativePG) `frontend-react-guide.md` (deploy SPA cùng Ingress với API) và `deploy-case-study-kell.md` (case study thực tế: Kustomize base/overlay, Argo CD, NetworkPolicy, Cloudflare Tunnel, nhật ký sự cố của hệ thống Kell).
 
 ---
 
@@ -643,6 +643,10 @@ kubectl rollout status deployment/order-service
 
 `selector` **bất biến** sau khi tạo — đổi selector phải tạo Deployment mới.
 
+> **Ví dụ thực tế từ Kell — Deployment không có `spec.replicas`**
+>
+> Mọi Deployment của Kell **không khai báo `replicas`** vì số pod do HPA quản lý. Nếu có, mỗi lần Argo CD sync sẽ đặt lại về con số trong Git và "đánh nhau" với HPA. Overlay còn thêm `revisionHistoryLimit: 2` để cluster đơn node không giữ quá nhiều ReplicaSet cũ. Xem [case study 5.1](deploy-case-study-kell.md#51-một-service--deployment--service--hpa).
+
 ## 7.2 StatefulSet
 
 Dùng khi cần:
@@ -796,6 +800,10 @@ kubectl get pods -l app=order-service,version=v1
 ```
 
 Label là **identity** để Service/Deployment tìm Pod. Sai label → Pod chạy nhưng không có traffic.
+
+> **Ví dụ thực tế từ Kell — một label dùng cho mọi thứ**
+>
+> Kell chỉ dùng một label chuẩn `app.kubernetes.io/name: <service>`, và chính label đó được dùng cho Deployment selector, Service selector, PodDisruptionBudget, NetworkPolicy, label `app` của Promtail/Loki và script troubleshoot (`kubectl get pods -l app.kubernetes.io/name=web-next`). Đặt label nhất quán ngay từ đầu giúp mọi công cụ sau này "tự khớp".
 
 ## 8.2 Selector
 
@@ -1055,6 +1063,18 @@ Tạo YAML Ingress mà chưa cài controller → không có gì xảy ra.
 
 > **Lưu ý 2026:** ingress-nginx của cộng đồng Kubernetes đã ngừng bảo trì — xem ghi chú cuối [mục 11.4](#114-https-tự-động-với-cert-manager) trước khi chọn controller cho cluster mới.
 
+> **Ví dụ thực tế từ Kell — Ingress theo host cho ba loại client**
+>
+> ```yaml
+> # kell-infra/kustomize/overlay/ingress.yaml (rút gọn)
+> - host: auction.<domain>   # người dùng: / và /api đều vào web-next (BFF)
+> - host: admin.<domain>     # admin SPA: /api -> gateway, / -> web-react (cùng origin, không cần CORS)
+> - host: api.<domain>       # API public: / -> gateway
+> - host: dev.local          # giữ lại làm đường local và phương án rollback
+> ```
+>
+> Origin của các host public là `ingress-nginx-controller` trong cluster, được gọi tới qua **Cloudflare Tunnel** chạy trong pod `cloudflared` (2 replica) — không mở cổng nào trên router. Xem [case study 8.1](deploy-case-study-kell.md#81-ingress-theo-host) và [8.2](deploy-case-study-kell.md#82-cloudflare-tunnel-public-mà-không-mở-cổng).
+
 ## 11.2 Gateway API
 
 Ingress API đã **frozen**; Gateway API là hướng đi cho thiết kế mới.
@@ -1284,6 +1304,24 @@ kubectl get secret order-secret -o jsonpath='{.data.DB_PASSWORD}' | base64 -d
 
 > **Bẫy:** `kubectl describe secret` không hiện value, nhưng `get -o yaml` thì có. Đừng log/inspect secret ở nơi không an toàn.
 
+> **Ví dụ thực tế từ Kell — ghi đè credential theo thứ tự `envFrom`**
+>
+> ```yaml
+> envFrom:
+>   - configMapRef: { name: kell-runtime-config }
+>   - secretRef:    { name: kell-runtime-secrets }
+>   - secretRef:    { name: kell-db-order-service, optional: true }   # đặt CUỐI để ghi đè DB_USERNAME/PASSWORD chung
+> env:
+>   - { name: DB_JDBC_URL, value: "jdbc:postgresql://$(DB_HOST):$(DB_PORT)/$(ORDER_DB_NAME)" }
+> ```
+>
+> - Nguồn sau trong `envFrom` ghi đè nguồn trước → mỗi service có role DB riêng mà không cần sửa manifest chung.
+> - `optional: true` → pod vẫn chạy khi secret riêng chưa được tạo.
+> - `$(VAR)` trong `env` được Kubernetes thay bằng biến đã có (kể cả từ `envFrom`).
+> - `kell-runtime-config` **cố ý không** nằm trong Kustomize mà Argo CD sync (nếu không Argo sẽ đè giá trị thật bằng placeholder); nó được tạo bằng `./scripts/bootstrap-runtime.sh up` từ file `.env` không commit, theo mẫu idempotent `kubectl create ... --dry-run=client -o yaml | kubectl apply -f -`.
+>
+> Xem [case study chương 7](deploy-case-study-kell.md#7-config-và-secret-ngoài-git).
+
 ## 12.3 Cấu hình tốt
 
 ```text
@@ -1353,6 +1391,10 @@ container_cpu_cfs_throttled_periods_total
 Hệ quả: latency tăng dù CPU trung bình thấp.
 
 > **Lời khuyên:** với Java service, tránh đặt CPU limit quá thấp. Có thể chỉ đặt request, hoặc limit cao hơn request 2–4 lần để cho phép burst.
+
+> **Ví dụ thực tế từ Kell — CPU limit cho JVM**
+>
+> Service Spring Boot của Kell đặt `requests: { cpu: 200m, memory: 512Mi }`, `limits: { cpu: "1", memory: 1Gi }`. Có CPU request là đúng (HPA theo CPU **cần** request). Nhưng CPU limit 1 core làm JVM bị throttle lúc khởi động (JIT + GC + Spring context) → startup chậm, dễ chạm `startupProbe`. Nhiều team bỏ CPU limit cho JVM và chỉ giữ request.
 
 ## 13.4 Memory và OOMKilled
 
@@ -1485,6 +1527,10 @@ limit 1Gi  -> -Xmx700m
 limit 2Gi  -> -Xmx1400m
 ```
 
+> **Ví dụ thực tế từ Kell — quên `MaxRAMPercentage`**
+>
+> Image và manifest của Kell chưa đặt `MaxRAMPercentage`/`-Xmx`. Với limit `1Gi`, JVM mặc định lấy 25% → heap ~256MB. Không OOMKilled, nhưng heap nhỏ hơn dự tính nhiều → GC dày hoặc `OutOfMemoryError` sớm. Kiểm tra nhanh: `kubectl -n dev exec deploy/order-service -- java -XX:+PrintFlagsFinal -version | grep MaxHeapSize`.
+
 ## 14.3 CPU limit và JVM
 
 - JVM đọc CPU limit để chọn số GC thread, JIT compiler thread, ForkJoinPool size.
@@ -1575,6 +1621,16 @@ management:
     readinessstate:
       enabled: true
 ```
+
+> **Ví dụ thực tế từ Kell — cấu hình probe của một service Spring Boot**
+>
+> ```yaml
+> startupProbe:   { httpGet: { path: /actuator/health/liveness,  port: http }, failureThreshold: 18, periodSeconds: 10 }  # tối đa 180s để khởi động
+> readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, periodSeconds: 10, timeoutSeconds: 3 }
+> livenessProbe:  { httpGet: { path: /actuator/health/liveness,  port: http }, periodSeconds: 20, timeoutSeconds: 3 }
+> ```
+>
+> Endpoint được bật bằng `MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED=true` trong ConfigMap chung. Probe tham chiếu cổng **theo tên** (`http`) nên đổi số cổng chỉ sửa một chỗ.
 
 ## 15.3 Nguyên tắc thiết kế
 
@@ -1943,6 +1999,19 @@ spec:
 
 > **Bẫy:** bật default-deny mà quên cho phép DNS (UDP/TCP 53) → mọi service "không hiểu vì sao" không gọi được nhau.
 
+> **Ví dụ thực tế từ Kell — NetworkPolicy theo mô hình tin cậy**
+>
+> `kell-infra/kustomize/base/network-policies.yaml`: chặn mọi ingress trong namespace, rồi chỉ mở
+>
+> ```text
+> ingress-nginx (ns), cloudflared  -> web-next, web-react, gateway
+> web-next (BFF)                   -> gateway
+> gateway, backend                 -> backend   (Feign, /api/internal/**)
+> namespace observability          -> mọi pod   (Prometheus scrape)
+> ```
+>
+> Selector dùng label tự có `kubernetes.io/metadata.name` cho namespace, port dùng tên `http`. Egress để mở vì DB ở ngoài cluster — nên bổ sung egress policy sau. Lưu ý chính file đó ghi: policy **chỉ có hiệu lực khi CNI hỗ trợ** — trên Docker Desktop/kind mặc định có thể không chặn gì; phải thử bằng Lab 8 chứ không chỉ đọc manifest. Xem [case study 5.5](deploy-case-study-kell.md#55-networkpolicy-hiện-thực-hoá-mô-hình-tin-cậy).
+
 ## 18.6 Secrets nâng cao
 
 - Encryption at rest cho etcd (`EncryptionConfiguration`).
@@ -2034,6 +2103,20 @@ spec:
 ```
 
 Cần `metrics-server`. CPU utilization tính theo **requests**, không theo limits.
+
+> **Ví dụ thực tế từ Kell — HPA sở hữu số replica, overlay chỉnh theo cluster**
+>
+> Base đặt HPA `minReplicas: 2`, `maxReplicas: 6`, CPU 70%. Overlay cho cluster một node hạ tất cả xuống 1, **trừ** đường request chính:
+>
+> ```yaml
+> patches:
+>   - target: { kind: HorizontalPodAutoscaler }
+>     patch: '[{"op":"replace","path":"/spec/minReplicas","value":1}]'
+>   - target: { kind: HorizontalPodAutoscaler, name: "^(gateway|user-service|web-next)$" }   # lọc theo regex tên
+>     patch: '[{"op":"replace","path":"/spec/minReplicas","value":2}]'
+> ```
+>
+> Xem [case study 5.3](deploy-case-study-kell.md#53-overlay-môi-trường-cụ-thể).
 
 ## 19.2 Vì sao HPA không scale?
 
@@ -2181,6 +2264,10 @@ spec:
 
 PDB chỉ bảo vệ **voluntary disruption** (drain, eviction do update). Không bảo vệ node crash.
 
+> **Ví dụ thực tế từ Kell — PDB đi kèm số replica**
+>
+> Kell có PDB `minAvailable: 1` cho `gateway`, `user-service`, `web-next` (mọi request đã đăng nhập đều đi qua ba service này). Chú thích trong file nói rõ: PDB này **cần ≥ 2 replica**, nếu không `kubectl drain` sẽ treo. Vì vậy overlay giữ `minReplicas: 2` cho đúng ba service đó. PDB ở base, HPA ở overlay — hai file phụ thuộc nhau, sửa bên này phải nhớ bên kia. Xem [case study 5.6](deploy-case-study-kell.md#56-poddisruptionbudget-và-số-replica).
+
 ## 20.3 Graceful shutdown
 
 ```text
@@ -2240,6 +2327,26 @@ Thứ tự đúng:
 6. Thoát.
 
 > **Bẫy:** app tắt ngay khi nhận SIGTERM trong khi LB vẫn đang gửi request → 502. `preStop` + graceful shutdown giải quyết.
+
+> **Ví dụ thực tế từ Kell — một patch zero-downtime cho mọi Deployment**
+>
+> ```yaml
+> # kell-infra/kustomize/base/kustomization.yaml
+> patches:
+>   - target: { kind: Deployment }
+>     patch: |-
+>       - op: add
+>         path: /spec/strategy
+>         value: { type: RollingUpdate, rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } }
+>       - op: add
+>         path: /spec/template/spec/terminationGracePeriodSeconds
+>         value: 45
+>       - op: add
+>         path: /spec/template/spec/containers/0/lifecycle
+>         value: { preStop: { exec: { command: ["sleep", "10"] } } }
+> ```
+>
+> `10s preStop + 30s graceful shutdown của Spring Boot < 45s` → không bị SIGKILL giữa chừng. Hai bẫy thực tế: `preStop` gọi binary `sleep` **trong image** (distroless không có; dùng `lifecycle.preStop.sleep` thay thế), và trên node đơn ít RAM, `maxSurge: 1` có thể gây `Insufficient memory` khi rollout. Xem [case study 5.2](deploy-case-study-kell.md#52-patch-rollout-chung-cho-mọi-deployment).
 
 ## 20.4 Zero-downtime checklist
 
@@ -2465,6 +2572,16 @@ kubectl diff -k overlays/prod
 kubectl apply -k overlays/prod
 ```
 
+> **Ví dụ thực tế từ Kell — base/overlay của hệ thống 12 service**
+>
+> ```text
+> kustomize/base/      Deployment+Service+HPA cho từng service, NetworkPolicy, PDB, patch rollout chung
+>                      image placeholder: registry.example.invalid/kell/<service>:replace-me
+> kustomize/overlay/   namespace dev, Ingress, cloudflared, image thật + tag SHA, patch HPA/imagePullSecrets
+> ```
+>
+> Transformer `images:` thay placeholder bằng `registry.gitlab.com/<namespace>/<service>:<sha>`; CI của từng service chỉ sửa đúng mục của nó. Job `validate-k8s` chạy `kubectl kustomize kustomize/overlay` để render lỗi thì không merge được. Xem [case study chương 5](deploy-case-study-kell.md#5-đường-deploy-2-kubernetes--kustomize).
+
 ## 21.3 So sánh
 
 | | Helm | Kustomize |
@@ -2543,6 +2660,10 @@ order-service@sha256:...
 
 Lợi ích: traceability, rollback chính xác, reproducibility.
 
+> **Ví dụ thực tế từ Kell — tag image và chờ registry**
+>
+> Kell ghi **SHA commit** làm tag trong Kustomize (bất biến, truy ngược được code). Nhưng job deploy có `sleep 90` để "chờ registry ổn định" trước khi commit tag — workaround cho sự cố mirror trả blob thiếu. Cách chắc chắn hơn: kiểm tra manifest đã tồn tại rồi ghi **digest** (`@sha256:...`). Xem [case study 3.4](deploy-case-study-kell.md#34-deploy--commit-vào-repo-hạ-tầng).
+
 ## 22.4 GitOps với Argo CD
 
 ```yaml
@@ -2576,6 +2697,20 @@ Lợi ích:
 - Không cần cấp quyền cluster cho CI.
 
 > **Bẫy:** `kubectl edit` trên production khi đã dùng GitOps → bị `selfHeal` revert hoặc tạo drift. Sửa trong Git.
+
+> **Ví dụ thực tế từ Kell — app CI không bao giờ chạy kubectl**
+>
+> ```text
+> service CI: build image -> push -> clone kell-infra -> update-image-tag.sh -> commit "Deploy order-service <sha>" -> push
+> Argo CD   : Application kell-dev, path kustomize/overlay, automated { prune: true, selfHeal: true }
+> ```
+>
+> - Token CI của một service bị lộ cũng không sửa được cluster.
+> - Lịch sử deploy = `git log` của `kell-infra`; rollback = `git revert`.
+> - `selfHeal` hoạt động đúng như thiết kế: một lần sửa Ingress bằng `kubectl apply` tay đã **bị Argo trả về** trạng thái trong Git sau ít phút. Muốn đổi thì commit vào Git.
+> - `ignoreDifferences` cho `/data/DB_HOST`, `/data/DB_PORT` của ConfigMap runtime để Argo không đè giá trị thật.
+>
+> Xem [case study chương 6](deploy-case-study-kell.md#6-gitops-với-argo-cd).
 
 ## 22.5 Secret trong CI/CD
 
@@ -2691,6 +2826,16 @@ spec:
 - Không log PII/secret.
 - Log level cấu hình qua env.
 - Dùng Loki/ELK với label `namespace`, `pod`, `container`, `app`.
+
+> **Ví dụ thực tế từ Kell — không đưa request id vào label**
+>
+> Kell log JSON, Promtail chỉ gắn label `namespace`, `pod`, `container`, `app`. `requestId` **cố ý không** là label (mỗi request một giá trị → cardinality bùng nổ); khi cần thì parse lúc query:
+>
+> ```logql
+> {namespace="dev"} | json | requestId = "<id>"
+> ```
+>
+> `X-Request-Id` được giữ nguyên từ trình duyệt qua edge, BFF, gateway tới MDC của từng service. Xem [case study 10.2](deploy-case-study-kell.md#102-log-tập-trung-với-loki) và [8.4](deploy-case-study-kell.md#84-x-request-id-trace-id-kiêm-idempotency-key).
 
 ## 23.5 Tracing
 
@@ -3082,6 +3227,18 @@ spec:
 12. Có rollout gần đây?
 ```
 
+> **Ví dụ thực tế từ Kell — debug theo từng chặng**
+>
+> Luồng đăng nhập của Kell đi `web-next → gateway → user-service`. Khi đăng nhập lỗi 503, thay vì đoán, kiểm tra từng chặng **từ bên trong pod của chặng trước**:
+>
+> ```bash
+> kubectl -n dev exec deploy/web-next -- sh -c 'wget -S -O- --timeout=5 http://gateway:8080/actuator/health 2>&1 | head -20'
+> kubectl -n dev exec deploy/gateway  -- sh -c 'wget -S -O- --timeout=5 http://user-service:8081/actuator/health 2>&1 | head -20'
+> kubectl -n dev exec deploy/gateway  -- sh -c 'env | grep -E "SPRING|USER_SERVICE" | sort'
+> ```
+>
+> Nguyên nhân thật lúc đó: gateway vẫn giữ route `lb://user-service` (Eureka) trong khi Eureka đã bị tắt — restart để nạp profile `k8s` là hết. Xem [case study chương 11](deploy-case-study-kell.md#11-nhật-ký-sự-cố-thực-tế).
+
 ## 26.2 Pending
 
 ```bash
@@ -3132,6 +3289,20 @@ kubectl describe pod <pod>
 kubectl get secret <pull-secret> -o yaml
 ```
 
+> **Ví dụ thực tế từ Kell — `unexpected EOF` và image drift**
+>
+> Hai tình huống Kell đã gặp:
+>
+> 1. `ImagePullBackOff` với `short read ... unexpected EOF` dù credential đúng: mirror registry mặc định của Docker Desktop trả blob thiếu. Phân biệt lỗi **xác thực** (`unauthorized`) với lỗi **truyền tải** (`EOF`); xử lý bằng cách bỏ qua mirror cho registry đó rồi xoá pod lỗi để pull lại.
+> 2. "Build rồi mà cluster vẫn chạy bản cũ" — kiểm tra lần lượt 5 tầng: registry có image? → Git render đúng tag? → Argo đã sync commit đó? → Deployment có image mới? → `imageID` của pod có digest mới?
+>
+> ```bash
+> kubectl -n dev get pods -l app.kubernetes.io/name=web-next \
+>   -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].image}{" "}{.status.containerStatuses[0].imageID}{"\n"}{end}'
+> ```
+>
+> Xem [case study 6.3](deploy-case-study-kell.md#63-image-drift-build-rồi-mà-cluster-vẫn-chạy-bản-cũ).
+
 ## 26.5 Service không gọi được
 
 ```bash
@@ -3164,6 +3335,12 @@ DNS?
 kubectl logs -n ingress-nginx deploy/ingress-nginx-controller --tail=200
 kubectl describe ingress <ingress>
 ```
+
+> **Ví dụ thực tế từ Kell — 502 vì connector nằm sai chỗ**
+>
+> Sau khi trỏ domain qua Cloudflare Tunnel, cả ba host trả 502 dù tunnel báo healthy. Nguyên nhân: connector đang chạy là bản cũ cài trên máy Windows **ngoài** cluster, không phân giải được `ingress-nginx-controller.ingress-nginx.svc.cluster.local`. Sửa: chạy `cloudflared` trong Kubernetes (pod báo `CreateContainerConfigError` cho tới khi tạo Secret token), rồi tắt connector cũ — để cả hai cùng chạy sẽ ra 502 chập chờn.
+>
+> Mẹo tách lỗi DNS/hosts khỏi lỗi Ingress: `curl --noproxy '*' -I -H 'Host: dev.local' http://127.0.0.1/` chạy được mà `curl http://dev.local/` lỗi → vấn đề ở hosts/DNS/proxy, không phải Ingress.
 
 ## 26.7 DNS fail
 

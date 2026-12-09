@@ -9,7 +9,7 @@
 > 3. Các khối `> **Bẫy**`, `> **Production**`, `> **Phỏng vấn**` là phần đáng đọc lại nhất.
 > 4. Bài tập thực hành nằm ở [Chương 14](#14-lộ-trình-học-và-bài-tập).
 >
-> **Tài liệu đi kèm:** `java-advanced-backend-guide-detailed.md` (deep-dive cơ chế bên trong: JVM, Spring proxy, Hibernate, Kafka, consensus, mạng/HTTP server, Redis) và `kubernetes-kubectl-infra-guide.md` (deploy/debug trên Kubernetes).
+> **Tài liệu đi kèm:** `java-advanced-backend-guide-detailed.md` (deep-dive cơ chế bên trong: JVM, Spring proxy, Hibernate, Kafka, consensus, mạng/HTTP server, Redis) `kubernetes-kubectl-infra-guide.md` (deploy/debug trên Kubernetes), `database-postgresql-guide.md` (PostgreSQL chuyên sâu: index, EXPLAIN, migration, backup, HA), `docker-container-guide.md` (Dockerfile, Compose, image an toàn) và `frontend-react-guide.md` (React + TypeScript, hợp đồng API với FE).
 
 ---
 
